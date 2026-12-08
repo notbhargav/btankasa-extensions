@@ -75,22 +75,26 @@ function backgroundOps(job: Job, jobs: JobManager, runInBackground: boolean, she
 				const settle = (fn: () => void) => {
 					if (settled) return;
 					settled = true;
+					job.detach = undefined;
 					if (bgTimer) clearTimeout(bgTimer);
 					signal?.removeEventListener("abort", onAbort);
 					fn();
 				};
 
-				const toBackground = () => {
+				const toBackground = (byUser = false) => {
 					if (settled) return;
+					job.detachedByUser = byUser;
 					forwarding = false;
 					jobs.moveToBackground(job);
 					// Exit code 0 so pi's bash tool formats the output so far as a normal result.
 					settle(() => resolve({ exitCode: 0 }));
 				};
+				job.detach = () => toBackground(true);
+				jobs.refreshWorkingHint();
 				const bgTimer = runInBackground
-					? setTimeout(toBackground, 0)
+					? setTimeout(() => toBackground(), 0)
 					: BG_AFTER_SECONDS > 0
-						? setTimeout(toBackground, BG_AFTER_SECONDS * 1000)
+						? setTimeout(() => toBackground(), BG_AFTER_SECONDS * 1000)
 						: undefined;
 
 				child.once("error", (err) => {
@@ -151,7 +155,9 @@ export function registerBash(pi: ExtensionAPI, jobs: JobManager): void {
 			const soFar = result.content.find((c) => c.type === "text")?.text ?? "";
 			const why = input.run_in_background
 				? "Started in the background"
-				: `Still running after ${fmtDuration(Date.now() - job.startedAt)}, moved to the background`;
+				: job.detachedByUser
+					? `The user moved it to the background after ${fmtDuration(Date.now() - job.startedAt)}`
+					: `Still running after ${fmtDuration(Date.now() - job.startedAt)}, moved to the background`;
 			const text =
 				`${soFar && soFar !== "(no output)" ? `${soFar}\n\n` : ""}` +
 				`[${why} as job ${job.id} (pid ${job.pid}). Output continues in ${job.logPath}. ` +

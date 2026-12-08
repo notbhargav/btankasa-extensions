@@ -17,6 +17,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, truncateTail } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Notifier } from "./notify.ts";
+import { openPanel, type PanelItem, type PanelSource } from "./panel.ts";
 import { fmtDuration, runCapture, shellQuote, spawnShell, terminateTree } from "./proc.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -95,6 +96,8 @@ abstract class Monitor {
 	lastError: string | undefined;
 	consecutiveErrors = 0;
 	alerts = 0;
+	/** Recent alerts sent to the model (newest last), for the /jobs panel. */
+	history: { at: number; text: string }[] = [];
 	private pending: string[] = [];
 	private dropped = 0;
 	private flushTimer: NodeJS.Timeout | undefined;
@@ -143,6 +146,8 @@ abstract class Monitor {
 			: `[monitor ${this.cfg.name}] ${output}`;
 		this.lastAlertAt = Date.now();
 		this.alerts++;
+		this.history.push({ at: this.lastAlertAt, text });
+		if (this.history.length > 20) this.history.shift();
 		this.notifier.alert({
 			source: this.cfg.mode === "graph" ? "graph" : "monitor",
 			title: `monitor ${this.cfg.name}`,
@@ -691,10 +696,45 @@ export class MonitorManager {
 			},
 		});
 
+		const panelSource: PanelSource = {
+			title: "Monitors",
+			empty: "No monitors running. Add ~/.pi/agent/monitors.json or ask the model to start one.",
+			items: () =>
+				this.list().map(
+					(m): PanelItem => ({
+						key: m.cfg.name,
+						follow: false,
+						line: (th) => {
+							const last = m.lastRunAt ? `${fmtDuration(Date.now() - m.lastRunAt)} ago` : "pending";
+							const state = m.lastError ? th.fg("error", "failing") : th.fg("success", "ok     ");
+							return `${th.fg("accent", m.cfg.name.padEnd(16))} ${m.cfg.mode.padEnd(6)} ${state} ${String(m.alerts).padStart(3)} alerts  last run ${last}`;
+						},
+						header: (th) => [
+							`${th.fg("accent", m.cfg.name)}  ${m.cfg.mode}${m.cfg.interval ? ` every ${m.cfg.interval}s` : ""}  ${m.alerts} alerts${m.lastError ? `  ${th.fg("error", `error: ${m.lastError.slice(0, 120)}`)}` : ""}`,
+							`${th.fg("dim", "$")} ${m.cfg.command}${m.cfg.when ? th.fg("dim", `   when /${m.cfg.when}/`) : ""}`,
+						],
+						body: () => {
+							const lines = ["── current state ──", ...m.describeState().split("\n"), "", "── alerts sent to the model (newest first) ──"];
+							if (!m.history.length) lines.push("(none yet)");
+							for (const h of [...m.history].reverse()) {
+								lines.push(`${new Date(h.at).toLocaleTimeString()}`, ...h.text.split("\n").map((l) => `  ${l}`), "");
+							}
+							return lines;
+						},
+						stop: { label: "stop", run: () => this.stop(m.cfg.name) },
+					}),
+				),
+		};
+
 		pi.registerCommand("monitors", {
-			description: "List monitors; `/monitors reload` re-reads monitors.json; `/monitors stop <name>`",
+			description: "Monitors panel; `/monitors <name>`, `/monitors reload` (re-read monitors.json), `/monitors stop <name>`",
+			getArgumentCompletions: (prefix: string) => {
+				const opts = ["reload", "stop", ...this.list().map((m) => m.cfg.name)].map((v) => ({ value: v, label: v }));
+				const hits = opts.filter((o) => o.value.startsWith(prefix));
+				return hits.length ? hits : null;
+			},
 			handler: async (args: string, ctx: ExtensionContext) => {
-				const [verb, name] = args.trim().split(/\s+/);
+				const [verb, name] = args.trim().split(/\s+/).filter(Boolean);
 				if (verb === "reload") {
 					this.stopAll();
 					const problems = this.loadFromConfig(ctx);
@@ -705,8 +745,11 @@ export class MonitorManager {
 					ctx.ui.notify(this.stop(name) ? `Stopped ${name}` : `No monitor ${name}`, "info");
 					return;
 				}
-				const list = this.list();
-				ctx.ui.notify(list.length ? list.map((m) => m.summary()).join("\n") : "No monitors running.", "info");
+				if (verb && !this.get(verb)) {
+					ctx.ui.notify(`No monitor ${verb}`, "warning");
+					return;
+				}
+				await openPanel(ctx, panelSource, verb);
 			},
 		});
 	}

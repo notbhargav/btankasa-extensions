@@ -146,7 +146,7 @@ export function registerAgent(pi: ExtensionAPI, jobs: JobManager): void {
 			if (model) args.push("--model", model);
 			if (def?.tools?.length) args.push("--tools", def.tools.join(","));
 			if (def?.systemPrompt) {
-				const dir = mkdtempSync(join(tmpdir(), "pi-agentic-prompt-"));
+				const dir = mkdtempSync(join(tmpdir(), "btankasa-extensions-prompt-"));
 				const file = join(dir, `${def.name}.md`);
 				writeFileSync(file, def.systemPrompt, { mode: 0o600 });
 				args.push("--append-system-prompt", file);
@@ -160,7 +160,7 @@ export function registerAgent(pi: ExtensionAPI, jobs: JobManager): void {
 				cwd: ctx.cwd,
 				detached: process.platform !== "win32",
 				stdio: ["ignore", "pipe", "pipe"],
-				env: { ...process.env, PI_AGENTIC_SUBAGENT: "1" },
+				env: { ...process.env, BTANKASA_SUBAGENT: "1" },
 				windowsHide: true,
 			});
 			job.pid = child.pid;
@@ -236,6 +236,11 @@ export function registerAgent(pi: ExtensionAPI, jobs: JobManager): void {
 				if (input.run_in_background) return resolve("background");
 				const timer = AGENT_BG_AFTER_SECONDS > 0 ? setTimeout(() => resolve("background"), AGENT_BG_AFTER_SECONDS * 1000) : undefined;
 				const onAbort = () => resolve("abort");
+				job.detach = () => {
+					job.detachedByUser = true;
+					resolve("background");
+				};
+				jobs.refreshWorkingHint();
 				signal?.addEventListener("abort", onAbort, { once: true });
 				void exited.then(() => {
 					if (timer) clearTimeout(timer);
@@ -244,6 +249,8 @@ export function registerAgent(pi: ExtensionAPI, jobs: JobManager): void {
 				});
 			});
 
+			job.detach = undefined;
+			jobs.refreshWorkingHint();
 			if (outcome === "abort") {
 				jobs.kill(job);
 				throw new Error(`Subagent ${job.id} aborted`);
@@ -252,7 +259,9 @@ export function registerAgent(pi: ExtensionAPI, jobs: JobManager): void {
 				jobs.moveToBackground(job);
 				const why = input.run_in_background
 					? "Started in the background"
-					: `Still running after ${fmtDuration(Date.now() - job.startedAt)}, moved to the background`;
+					: job.detachedByUser
+						? "The user moved it to the background"
+						: `Still running after ${fmtDuration(Date.now() - job.startedAt)}, moved to the background`;
 				return {
 					content: [
 						{

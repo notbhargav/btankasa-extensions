@@ -1,0 +1,128 @@
+diff --git a/packages/coding-agent/src/core/session-manager.ts b/packages/coding-agent/src/core/session-manager.ts
+index cf03961..9bb4d7e 100644
+--- a/packages/coding-agent/src/core/session-manager.ts
++++ b/packages/coding-agent/src/core/session-manager.ts
+@@ -11,7 +11,7 @@ import {
+ 	type UserMessage,
+ 	uuidv7,
+ } from "@earendil-works/pi-ai";
+-import { randomUUID } from "crypto";
++import { createHash, randomUUID } from "crypto";
+ import {
+ 	appendFileSync,
+ 	closeSync,
+@@ -592,8 +592,38 @@ export function buildSessionContext(
+ function getDefaultSessionDirPath(cwd: string, agentDir: string = getDefaultAgentDir()): string {
+ 	const resolvedCwd = resolvePath(cwd);
+ 	const resolvedAgentDir = resolvePath(agentDir);
+-	const safePath = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+-	return join(resolvedAgentDir, "sessions", safePath);
++	return join(resolvedAgentDir, "sessions", encodeSessionDirName(resolvedCwd));
++}
++
++/** Most filesystems (ext4, APFS, NTFS, ...) limit one file or directory name to 255 bytes. */
++const MAX_DIR_NAME_BYTES = 255;
++/** Bytes of the path's tail kept in a shortened name. */
++const SHORTENED_TAIL_BYTES = 200;
++
++/**
++ * Encode a working directory as a session directory name: `/a/b` becomes `--a-b--`.
++ *
++ * Names that would exceed the filesystem's 255-byte limit (deep paths, or paths with many
++ * multi-byte characters) are shortened instead of failing with ENAMETOOLONG: they keep the end
++ * of the path, which names the project, plus a hash of the full path so different long paths
++ * never share a directory. Names within the limit are unchanged, so existing sessions stay put.
++ */
++export function encodeSessionDirName(cwd: string): string {
++	const flat = cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-");
++	const name = `--${flat}--`;
++	if (Buffer.byteLength(name, "utf8") <= MAX_DIR_NAME_BYTES) return name;
++	const hash = createHash("sha256").update(cwd).digest("hex").slice(0, 16);
++	// Cut on code-point boundaries so a multi-byte character is never split.
++	const chars = Array.from(flat);
++	let tailBytes = 0;
++	let start = chars.length;
++	while (start > 0) {
++		const bytes = Buffer.byteLength(chars[start - 1]!, "utf8");
++		if (tailBytes + bytes > SHORTENED_TAIL_BYTES) break;
++		tailBytes += bytes;
++		start--;
++	}
++	return `--${hash}-${chars.slice(start).join("").replace(/^-+/, "")}--`;
+ }
+ 
+ export function getDefaultSessionDir(cwd: string, agentDir: string = getDefaultAgentDir()): string {
+diff --git a/packages/coding-agent/src/migrations.ts b/packages/coding-agent/src/migrations.ts
+index 3f02ba6..12f804d 100644
+--- a/packages/coding-agent/src/migrations.ts
++++ b/packages/coding-agent/src/migrations.ts
+@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
+ import { dirname, join } from "path";
+ import { CONFIG_DIR_NAME, getAgentDir, getBinDir } from "./config.ts";
+ import { migrateKeybindingsConfig } from "./core/keybindings.ts";
++import { encodeSessionDirName } from "./core/session-manager.ts";
+ import { stripBom } from "./utils/text.ts";
+ 
+ const MIGRATION_GUIDE_URL =
+@@ -109,8 +110,7 @@ export function migrateSessionsFromAgentRoot(): void {
+ 			const cwd: string = header.cwd;
+ 
+ 			// Compute the correct session directory (same encoding as session-manager.ts)
+-			const safePath = `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+-			const correctDir = join(agentDir, "sessions", safePath);
++			const correctDir = join(agentDir, "sessions", encodeSessionDirName(cwd));
+ 
+ 			// Create directory if needed
+ 			if (!existsSync(correctDir)) {
+diff --git a/packages/coding-agent/test/session-manager/session-dir-name.test.ts b/packages/coding-agent/test/session-manager/session-dir-name.test.ts
+new file mode 100644
+index 0000000..abc1150
+--- /dev/null
++++ b/packages/coding-agent/test/session-manager/session-dir-name.test.ts
+@@ -0,0 +1,46 @@
++import { mkdirSync, mkdtempSync, rmSync } from "fs";
++import { tmpdir } from "os";
++import { join } from "path";
++import { describe, expect, it } from "vitest";
++import { encodeSessionDirName, getDefaultSessionDir } from "../../src/core/session-manager.ts";
++
++const bytes = (s: string) => Buffer.byteLength(s, "utf8");
++
++describe("encodeSessionDirName", () => {
++	it("keeps the existing encoding for names within the limit", () => {
++		expect(encodeSessionDirName("/Users/me/projects/app")).toBe("--Users-me-projects-app--");
++		expect(encodeSessionDirName("C:\\code\\app")).toBe("--C--code-app--");
++	});
++
++	it("shortens deep paths to at most 255 bytes, keeping the project name", () => {
++		const deep = `/tmp/${Array.from({ length: 40 }, (_, i) => `long-directory-${i}`).join("/")}`;
++		const name = encodeSessionDirName(deep);
++		expect(bytes(name)).toBeLessThanOrEqual(255);
++		expect(name).toMatch(/^--[0-9a-f]{16}-.*long-directory-39--$/);
++	});
++
++	it("never splits multi-byte characters", () => {
++		const cjk = `/home/user/${"哲学伦理学逻辑学语言学/".repeat(12)}规范的形式化`;
++		const name = encodeSessionDirName(cjk);
++		expect(bytes(name)).toBeLessThanOrEqual(255);
++		expect(name).not.toContain("\uFFFD");
++		expect(name.endsWith("规范的形式化--")).toBe(true);
++	});
++
++	it("gives different long paths different names", () => {
++		const base = `/x/${"a".repeat(300)}`;
++		expect(encodeSessionDirName(`${base}/one/app`)).not.toBe(encodeSessionDirName(`/y/${"a".repeat(300)}/one/app`));
++	});
++
++	it("lets getDefaultSessionDir create the directory for a very long cwd", () => {
++		const agentDir = mkdtempSync(join(tmpdir(), "pi-session-dir-"));
++		try {
++			const cwd = `/tmp/${Array.from({ length: 40 }, (_, i) => `long-directory-${i}`).join("/")}`;
++			const dir = getDefaultSessionDir(cwd, agentDir);
++			mkdirSync(dir, { recursive: true });
++			expect(dir.startsWith(join(agentDir, "sessions"))).toBe(true);
++		} finally {
++			rmSync(agentDir, { recursive: true, force: true });
++		}
++	});
++});

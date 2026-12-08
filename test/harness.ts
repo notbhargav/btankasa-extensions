@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 process.env.PI_BG_AFTER_SECONDS ??= "1";
-const { default: piAgentic } = await import("../src/index.ts");
+const { default: background } = await import("../src/ext/background.ts");
+const { default: monitorsExt } = await import("../src/ext/monitors.ts");
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown> | unknown;
 interface Sent {
@@ -23,24 +24,49 @@ const handlers = new Map<string, Handler[]>();
 const sent: Sent[] = [];
 const status = new Map<string, string | undefined>();
 
+const commands = new Map<string, any>();
+const shortcuts = new Map<string, any>();
 const pi: any = {
 	registerTool: (t: any) => tools.set(t.name, t),
-	registerCommand: () => {},
+	registerCommand: (name: string, c: any) => commands.set(name, c),
+	registerShortcut: (key: string, s: any) => shortcuts.set(key, s),
 	on: (ev: string, h: Handler) => handlers.set(ev, [...(handlers.get(ev) ?? []), h]),
 	sendMessage: (message: any, options: any) => sent.push({ message, options }),
 	getSettings: () => ({}),
 };
 
-const work = mkdtempSync(join(tmpdir(), "pi-agentic-test-"));
+const work = mkdtempSync(join(tmpdir(), "btankasa-extensions-test-"));
 const ctx: any = {
 	cwd: work,
 	hasUI: true,
 	model: { provider: "test", id: "model" },
 	thinkingLevel: undefined,
 	isProjectTrusted: () => true,
-	sessionManager: { getSessionId: () => "test-session", getSessionFile: () => undefined },
-	ui: { notify: (m: string) => console.log(`   [notify] ${m}`), setStatus: (k: string, v?: string) => status.set(k, v) },
+	mode: "tui",
+	sessionManager: { getSessionId: () => "test-session", getSessionFile: () => join(work, "sessions", "2026-12-08_test.jsonl") },
+	ui: {
+		notify: (m: string) => console.log(`   [notify] ${m}`),
+		setStatus: (k: string, v?: string) => status.set(k, v),
+		setWorkingMessage: (m?: string) => (workingMessage = m),
+		// Render the overlay offscreen: return the component's frames to the test via lastFrame.
+		custom: async (factory: any) => {
+			const tui = { terminal: { rows: 30, columns: 100 }, requestRender: () => {} };
+			const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+			let closed = false;
+			const comp = factory(tui, theme, {}, () => (closed = true));
+			lastFrame = comp.render(100).join("\n");
+			for (const key of panelKeys) {
+				comp.handleInput(key);
+				lastFrame = comp.render(100).join("\n");
+			}
+			if (!closed) comp.handleInput("\x1b");
+			comp.dispose?.();
+		},
+	},
 };
+let lastFrame = "";
+let workingMessage: string | undefined;
+let panelKeys: string[] = [];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function waitFor<T>(fn: () => T | undefined, ms: number, what: string): Promise<T> {
@@ -63,7 +89,8 @@ async function test(name: string, fn: () => Promise<void>) {
 	console.log("   ok");
 }
 
-piAgentic(pi);
+background(pi);
+monitorsExt(pi);
 for (const h of handlers.get("session_start") ?? []) await h({ reason: "startup" }, ctx);
 
 await test("bash: fast command returns normally", async () => {
@@ -86,7 +113,7 @@ await test("bash: long command moves to background, then wakes the model", async
 	assert.ok(took < 2000, `tool call should return at ~1s, took ${took}ms`);
 	assert.match(textOf(r), /starting/);
 	assert.match(textOf(r), /moved to the background as job sh-\d+/);
-	assert.equal(status.get("pi-agentic-jobs"), "⏳ 1 bg job");
+	assert.equal(status.get("btankasa-extensions-jobs"), "⏳ 1 bg job");
 	const msg = await waitFor(() => sent.find((s) => s.message.content.includes("finished-ok")), 5000, "completion message");
 	assert.match(msg.message.content, /finished successfully/);
 	assert.deepEqual(msg.options, { triggerTurn: true, deliverAs: "steer" });
@@ -218,6 +245,86 @@ await test("monitor graph: issues, root-cause grouping, stuck nodes, ack, recove
 	sent.length = 0;
 });
 
+await test("Ctrl+B moves a foreground command to the background", async () => {
+	const p = call("bash", { command: "sleep 1; echo after-detach" });
+	await sleep(200);
+	assert.match(workingMessage ?? "", /sh-\d+ running · ctrl\+b to background/);
+	await shortcuts.get("ctrl+b").handler(ctx);
+	const r = await p;
+	assert.match(textOf(r), /The user moved it to the background/);
+	assert.equal(workingMessage, undefined, "hint cleared once backgrounded");
+	const msg = await waitFor(() => sent.find((s) => s.message.content.includes("after-detach")), 4000, "detached job completion");
+	assert.match(msg.message.content, /finished successfully/);
+	sent.length = 0;
+});
+
+await test("job logs live next to the session file", async () => {
+	const r = await call("bash", { command: "echo in-session-dir", run_in_background: true });
+	const id = textOf(r).match(/job (sh-\d+)/)![1];
+	const msg = await waitFor(() => sent.find((s) => s.message.content.includes("in-session-dir")), 4000, "completion");
+	assert.match(msg.message.content, new RegExp(`sessions/2026-12-08_test\\.jobs/\\d{8}-\\d{6}-${id}\\.log`));
+	sent.length = 0;
+});
+
+await test("job ids continue after /reload instead of restarting at sh-1", async () => {
+	const before = textOf(await call("bash", { command: "true", run_in_background: true })).match(/job sh-(\d+)/)![1];
+	await sleep(300);
+	sent.length = 0;
+	// A reload builds fresh extension instances; simulate with a second load of the extension.
+	const fresh: any = { ...pi, registerTool: (t: any) => t.name === "bash" && (freshBash = t), registerCommand: () => {}, registerShortcut: () => {}, on: (ev: string, h: Handler) => ev === "session_start" && freshStart.push(h) };
+	let freshBash: any;
+	const freshStart: Handler[] = [];
+	background(fresh);
+	for (const h of freshStart) await h({ reason: "reload" }, ctx);
+	const r = await freshBash.execute("c", { command: "true", run_in_background: true }, undefined, undefined, ctx);
+	const after = textOf(r).match(/job sh-(\d+)/)![1];
+	assert.equal(Number(after), Number(before) + 1);
+	await sleep(300);
+	sent.length = 0;
+});
+
+await test("/jobs panel lists jobs and shows live output", async () => {
+	await call("bash", { command: "echo panel-line-1; echo panel-line-2; sleep 3", run_in_background: true });
+	await sleep(300);
+	panelKeys = [];
+	await commands.get("jobs").handler("", ctx);
+	assert.match(lastFrame, /Background jobs/);
+	assert.match(lastFrame, /running/);
+	panelKeys = ["\r"]; // Enter opens the selected (running, newest) job
+	await commands.get("jobs").handler("", ctx);
+	console.log(lastFrame.split("\n").map((l) => `     | ${l}`).join("\n"));
+	assert.match(lastFrame, /panel-line-2/);
+	assert.match(lastFrame, /following/);
+	panelKeys = ["k"]; // kill from the panel
+	await commands.get("jobs").handler("", ctx);
+	await sleep(400);
+	assert.ok(textOf(await call("bg_output", {})).includes("killed"));
+	panelKeys = [];
+});
+
+await test("system prompt lists running jobs and monitors, stable between changes", async () => {
+	const promptSections = async () => {
+		const event: any = { systemPromptOptions: { sections: {} } };
+		for (const h of handlers.get("before_agent_start") ?? []) await h(event, ctx);
+		return event.systemPromptOptions.sections;
+	};
+	assert.equal((await promptSections()).background_jobs, undefined);
+	const r = await call("bash", { command: "sleep 2", run_in_background: true });
+	const id = textOf(r).match(/job (sh-\d+)/)![1];
+	await call("monitor_start", { name: "watch-x", mode: "poll", command: "echo x", interval: 60 });
+	const a = await promptSections();
+	assert.match(a.background_jobs, new RegExp(`${id} \\(bash\\): sleep 2`));
+	assert.match(a.monitors, /watch-x \(poll, every 60s\): echo x/);
+	await sleep(300);
+	assert.equal((await promptSections()).background_jobs, a.background_jobs, "unchanged while nothing starts or ends");
+	await call("bg_kill", { id });
+	await call("monitor_stop", { name: "watch-x" });
+	await sleep(400);
+	const b = await promptSections();
+	assert.equal(b.background_jobs, undefined);
+	assert.equal(b.monitors, undefined);
+});
+
 await test("monitor: config file is loaded at session_start", async () => {
 	const { mkdirSync } = await import("node:fs");
 	mkdirSync(join(work, ".pi"), { recursive: true });
@@ -225,7 +332,12 @@ await test("monitor: config file is loaded at session_start", async () => {
 	for (const h of handlers.get("session_shutdown") ?? []) await h({ reason: "reload" }, ctx);
 	for (const h of handlers.get("session_start") ?? []) await h({ reason: "reload" }, ctx);
 	await waitFor(() => sent.find((s) => /\[monitor fromfile\]/.test(s.message.content)), 4000, "config monitor alert");
-	assert.equal(status.get("pi-agentic-monitors"), "👁 1 monitor");
+	assert.equal(status.get("btankasa-extensions-monitors"), "👁 1 monitor");
+	panelKeys = ["\r"];
+	await commands.get("monitors").handler("", ctx);
+	assert.match(lastFrame, /current state/);
+	assert.match(lastFrame, /alerts sent to the model/);
+	panelKeys = [];
 });
 
 for (const h of handlers.get("session_shutdown") ?? []) await h({ reason: "quit" }, ctx);

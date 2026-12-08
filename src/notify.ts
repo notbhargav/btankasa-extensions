@@ -5,7 +5,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export const MESSAGE_TYPE = "pi-agentic";
+export const MESSAGE_TYPE = "btankasa-extensions";
 
 export interface Alert {
 	source: "job" | "monitor" | "graph";
@@ -26,7 +26,7 @@ export class Notifier {
 	constructor(
 		private pi: ExtensionAPI,
 		/** steer: interrupt between tool calls. followUp: wait until the agent is done. */
-		private deliverAs: DeliverAs = (process.env.PI_AGENTIC_DELIVER as DeliverAs) || "steer",
+		private deliverAs: DeliverAs = (process.env.BTANKASA_DELIVER as DeliverAs) || "steer",
 	) {}
 
 	bind(ctx: ExtensionContext): void {
@@ -71,7 +71,7 @@ export class Notifier {
 			);
 		} catch (err) {
 			// A session that is shutting down can reject messages; never let that crash a timer.
-			this.ctx?.ui.notify(`pi-agentic: could not deliver alert: ${String(err)}`, "warning");
+			this.ctx?.ui.notify(`btankasa-extensions: could not deliver alert: ${String(err)}`, "warning");
 		}
 	}
 }

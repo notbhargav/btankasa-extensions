@@ -1,6 +1,6 @@
 {
-  "name": "pi-agentic",
-  "version": "0.1.0",
+  "name": "btankasa-extensions",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Claude Code-style background tasks, subagents and monitors for pi",
@@ -9,13 +9,14 @@
   ],
   "pi": {
     "extensions": [
-      "./src/index.ts"
+      "./src/ext/background.ts",
+      "./src/ext/monitors.ts"
     ]
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsx test/harness.ts",
-    "bundle": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node20 --external:@earendil-works/* --external:typebox --outfile=dist/pi-agentic.js"
+    "bundle": "esbuild src/ext/background.ts src/ext/monitors.ts --bundle --platform=node --format=esm --target=node20 --external:@earendil-works/* --external:typebox --outdir=dist --entry-names=btankasa-extensions-[name]"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0",
