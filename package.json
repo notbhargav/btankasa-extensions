@@ -1,0 +1,27 @@
+{
+  "name": "pi-agentic",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Claude Code-style background tasks, subagents and monitors for pi",
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx test/harness.ts",
+    "bundle": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node20 --external:@earendil-works/* --external:typebox --outfile=dist/pi-agentic.js"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@types/node": "^22",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "^5.6"
+  }
+}
