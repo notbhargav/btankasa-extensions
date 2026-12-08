@@ -23,7 +23,7 @@ pi install ~/btankasa-extensions        # loads for every session; add -l for on
 pi loads the TypeScript directly from that folder, so `git pull` + `/reload` updates it. Other options:
 
 ```bash
-pi install git:github.com/notbhargav/btankasa-extensions   # pi clones it (needs git access: private repo)
+pi install git:github.com/notbhargav/btankasa-extensions   # pi clones it
 pi -e ~/btankasa-extensions/src/ext/background.ts           # try once, without installing
 ```
 
