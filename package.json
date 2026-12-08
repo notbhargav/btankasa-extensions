@@ -1,6 +1,6 @@
 {
   "name": "btankasa-extensions",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Claude Code-style background tasks, subagents and monitors for pi",
@@ -14,15 +14,13 @@
     ]
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "test": "tsx test/harness.ts",
-    "bundle": "esbuild src/ext/background.ts src/ext/monitors.ts --bundle --platform=node --format=esm --target=node20 --external:@earendil-works/* --external:typebox --outdir=dist --entry-names=btankasa-extensions-[name]"
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test/harness.ts",
+    "bundle": "bun build src/ext/background.ts src/ext/monitors.ts --target=node --format=esm --outdir=dist --entry-naming=btankasa-extensions-[name].[ext] --external '@earendil-works/*' --external typebox"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@types/node": "^22",
-    "esbuild": "^0.28.2",
-    "tsx": "^4.23.15",
     "typescript": "^5.6"
   }
 }

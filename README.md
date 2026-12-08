@@ -197,7 +197,7 @@ pi 1.8.0 names each project's session folder after its full path (`/a/b` → `--
 
 `patches/pi-1.8.0-long-session-dir-names.patch` keeps the existing name when it fits (existing sessions are untouched) and otherwise uses `--<16-hex sha256 of the path>-<last ~200 bytes of the path>--`. It adds tests; pi's session-manager suite passes (131 tests), and the full suite has the same 2 failures as unpatched 1.8.0 (`package-command-paths.test.ts`).
 
-Prebuilt **linux-x64** binary: see the [Releases](https://github.com/notbhargav/btankasa-extensions/releases) page.
+Prebuilt **linux-x64** binary: see the [Releases](https://github.com/notbhargav/btankasa-extensions/releases/tag/v0.1.0) page.
 
 ```bash
 tar -xzf pi-linux-x64.tar.gz      # keep `pi` next to its asset folders
@@ -213,30 +213,28 @@ The binary bundles the Bun runtime (no Node needed) but links glibc dynamically,
 scripts/build-pi.sh --platform linux-x64 --test     # → build/pi-linux-x64.tar.gz
 ```
 
-Needs git, Node ≥ 22, npm and [Bun](https://bun.sh) (Bun cross-compiles any platform from any host: `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `windows-x64`, `windows-arm64`). On macOS the script ad-hoc signs darwin builds; without that, Apple Silicon kills the binary (exit 137). To move to a new pi release, regenerate the patch against it as `patches/pi-<version>-*.patch` and pass `--version v<version>`.
+Needs git, Node ≥ 22, npm (pi's own monorepo builds with npm workspaces) and [Bun](https://bun.sh) (Bun cross-compiles any platform from any host: `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `windows-x64`, `windows-arm64`). On macOS the script ad-hoc signs darwin builds; without that, Apple Silicon kills the binary (exit 137). To move to a new pi release, regenerate the patch against it as `patches/pi-<version>-*.patch` and pass `--version v<version>`.
 
 ---
 
 ## Develop
 
+Uses [Bun](https://bun.sh) for install, tests and bundling:
+
 ```bash
-npm install
-npm run typecheck
-npm test          # offline harness: fake pi API, real processes, no model calls (15 tests)
-npm run bundle    # dist/btankasa-extensions-{background,monitors}.js
+bun install
+bun run typecheck   # tsc --noEmit against pi 1.8.0's types
+bun run test        # offline harness: fake pi API, real processes, no model calls (16 tests)
+bun run bundle      # dist/btankasa-extensions-{background,monitors}.js (bun build)
 ```
 
 Layout: `src/ext/*.ts` are the two extension entry points; `src/jobs.ts` (job registry, `bg_*`, `/jobs`), `src/bash.ts` (wraps pi's own bash tool), `src/agent.ts` (subagents), `src/monitor.ts` (monitors), `src/panel.ts` (overlay), `src/notify.ts` (wake-ups), `src/proc.ts` (process helpers).
 
 ## Changelog
 
-### 0.2.0
-- Renamed to btankasa-extensions; split into `background` and `monitors` extensions.
-- `/jobs` and `/monitors` live overlay panels.
-- Ctrl+B moves the running bash command or subagent to the background; working-line hint.
-- Job logs next to the session file, capped at 50 MB; job ids continue across reloads.
-- Running jobs and monitors listed in the system prompt (survives compaction, cache-stable).
-- Patched pi 1.8.0 build for long directory names (`patches/`, `scripts/build-pi.sh`).
-
 ### 0.1.0
-- Auto-backgrounding `bash`, `agent` subagents, poll/stream/graph monitors, `bg_output`, `bg_kill`.
+- `background` extension: auto-backgrounding `bash` (wraps pi's own bash tool), `agent` subagents (foreground or background), Ctrl+B to background the running command or subagent (with a working-line hint), `bg_output`, `bg_kill`, `/jobs` live panel, `/agents`.
+- `monitors` extension: `poll`, `stream` and `graph` monitors (per-node rules, root-cause grouping, recovery, mute), auto-start from `monitors.json`, `/monitors` live panel.
+- Running jobs and monitors listed in the system prompt (survives compaction, cache-stable).
+- Job logs next to the session file, capped at 50 MB; job ids continue across reloads.
+- Patched pi 1.8.0 build for long directory names (`patches/`, `scripts/build-pi.sh`).
